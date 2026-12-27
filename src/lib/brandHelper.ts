@@ -157,3 +157,51 @@ const BRAND_RULES: Array<{
   },
 ];
 
+export function getBrandMetadata(merchantName: string): BrandMetadata {
+  const clean = merchantName.trim();
+  for (const rule of BRAND_RULES) {
+    if (rule.pattern.test(clean)) {
+      return {
+        category: rule.category,
+        bgColor: rule.bgColor,
+        textColor: rule.textColor,
+        shortLabel: rule.shortLabel,
+        logoType: rule.logoType || 'text',
+      };
+    }
+  }
+
+  // Fallback: generate initials and deterministic dark palette color
+  const words = clean.split(/\s+/).filter(Boolean);
+  let shortLabel = '';
+  if (words.length >= 2) {
+    shortLabel = (words[0][0] + words[1][0]).toUpperCase();
+  } else if (clean.length > 0) {
+    shortLabel = clean.slice(0, 2).toUpperCase();
+  } else {
+    shortLabel = 'SB';
+  }
+
+  const palette = [
+    { bg: '#3B82F6', text: '#FFFFFF', cat: 'Utilities' as const },
+    { bg: '#8B5CF6', text: '#FFFFFF', cat: 'Developer Tools' as const },
+    { bg: '#EC4899', text: '#FFFFFF', cat: 'Entertainment' as const },
+    { bg: '#10B981', text: '#FFFFFF', cat: 'Productivity' as const },
+    { bg: '#F59E0B', text: '#000000', cat: 'Other' as const },
+    { bg: '#06B6D4', text: '#FFFFFF', cat: 'Utilities' as const },
+  ];
+
+  let hash = 0;
+  for (let i = 0; i < clean.length; i++) {
+    hash = (hash << 5) - hash + clean.charCodeAt(i);
+  }
+  const picked = palette[Math.abs(hash) % palette.length];
+
+  return {
+    category: picked.cat,
+    bgColor: picked.bg,
+    textColor: picked.text,
+    shortLabel,
+    logoType: 'text',
+  };
+}
