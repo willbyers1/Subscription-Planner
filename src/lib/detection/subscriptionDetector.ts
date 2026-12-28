@@ -233,3 +233,148 @@ export function detectPriceChangesForGroup(
     )
     .sort((a, b) => (a.dateIso! < b.dateIso! ? -1 : a.dateIso! > b.dateIso! ? 1 : 0));
 
+  for (let i = 1; i < datedCharges.length; i++) {
+    const prev = datedCharges[i - 1];
+    const curr = datedCharges[i];
+    if (prev.amount === null || curr.amount === null || prev.amount <= 0) continue;
+    if (Math.abs(curr.amount - prev.amount) < 0.01) continue;
+
+    const absDiff = Math.round((curr.amount - prev.amount) * 100) / 100;
+    const pctDiff = Math.round(((curr.amount - prev.amount) / prev.amount) * 10000) / 100;
+    const pairKey = `${prev.amount}->${curr.amount}`;
+    if (seenPairs.has(pairKey)) continue;
+    seenPairs.add(pairKey);
+
+    const combinedAmbiguity = Array.from(
+      new Set([...prev.ambiguityFlags, ...curr.ambiguityFlags])
+    );
+
+    priceChanges.push({
+      id: `pc_${computeStableHash(`${prev.id}_${curr.id}`)}`,
+      oldAmount: prev.amount,
+      newAmount: curr.amount,
+      currency: groupCurrency,
+      absoluteChange: absDiff,
+      percentageChange: pctDiff,
+      oldDateIso: prev.dateIso,
+      newDateIso: curr.dateIso,
+      oldEvidenceId: prev.id,
+      newEvidenceId: curr.id,
+      oldSourceLabel: prev.documentLabel,
+      newSourceLabel: curr.documentLabel,
+      basis: 'historical_charge_comparison',
+      ambiguityFlags: combinedAmbiguity,
+    });
+  }
+
+  return priceChanges;
+}
+
+/**
+ * Builds explainable SubscriptionCandidate items from normalized EvidenceItems and user overrides.
+ */
+export function buildSubscriptionCandidates(
+  evidenceItems: EvidenceItem[],
+  overrides?: WorkspaceOverrides
+): SubscriptionCandidate[] {
+  // Filter out pure marketing unless manually assigned or grouped with actual billing items
+  const groups = new Map<string, EvidenceItem[]>();
+
+  for (const item of evidenceItems) {
+    const key = getEvidenceGroupKey(item, overrides);
+    const list = groups.get(key) || [];
+    list.push(item);
+    groups.set(key, list);
+  }
+
+  const candidates: SubscriptionCandidate[] = [];
+
+  for (const [groupKey, rawGroupItems] of groups.entries()) {
+    // Sort chronologically (earliest to latest; undated at the end)
+    const items = [...rawGroupItems].sort((a, b) => {
+      if (!a.dateIso && !b.dateIso) return 0;
+      if (!a.dateIso) return 1;
+      if (!b.dateIso) return -1;
+      return a.dateIso < b.dateIso ? -1 : a.dateIso > b.dateIso ? 1 : 0;
+    });
+
+    const successfulPayments = items.filter((i) => i.classification === 'successful_payment');
+    const renewalNotices = items.filter(
+      (i) => i.classification === 'renewal_notice' || i.classification === 'price_increase_notice'
+    );
+    const trials = items.filter((i) => i.classification === 'trial_notice');
+    const refunds = items.filter((i) => i.classification === 'refund');
+    const failedPayments = items.filter((i) => i.classification === 'failed_payment');
+    const oneTimePurchases = items.filter((i) => i.classification === 'one_time_purchase');
+    const marketingItems = items.filter((i) => i.classification === 'marketing');
+
+    // If a group consists strictly of marketing or unknown items with no subscription/trial/payment evidence, skip it
+    if (
+      successfulPayments.length === 0 &&
+      renewalNotices.length === 0 &&
+      trials.length === 0 &&
+      refunds.length === 0 &&
+      failedPayments.length === 0 &&
+      oneTimePurchases.length === 0 &&
+      marketingItems.length === items.length
+    ) {
+      continue;
+    }
+
+    const subId = `sub_${computeStableHash(groupKey)}`;
+    const userEdit = overrides?.editsBySubscriptionId[subId];
+
+    // Merchant display & raw variants
+    const rawVariants = Array.from(new Set(items.map((i) => i.rawMerchant).filter(Boolean)));
+    const defaultMerchant = items[items.length - 1].normalizedMerchant || 'Unknown Service';
+    const displayMerchant = userEdit?.merchantName?.trim() || defaultMerchant;
+    const merchantOrigin: ValueOrigin = userEdit?.merchantName ? 'user_edited' : 'source_fact';
+
+    // Currency determination (single currency per groupKey by construction)
+    const detectedCurrency =
+      items.find((i) => i.currency !== null)?.currency || null;
+    const currency = userEdit?.currency?.trim().toUpperCase() || detectedCurrency;
+    const currencyOrigin: ValueOrigin = userEdit?.currency
+      ? 'user_edited'
+      : detectedCurrency
+        ? 'source_fact'
+        : 'unavailable';
+
+    // Current amount determination: prefer latest price_increase_notice newAmount, or latest successful payment/renewal notice amount
+    let detectedAmount: number | null = null;
+    let amountOrigin: ValueOrigin = 'unavailable';
+
+    const latestWithNewPrice = [...items]
+      .reverse()
+      .find((i) => i.newAmountMentioned !== null && i.newAmountMentioned > 0);
+
+    const latestChargeOrRenewal = [...items]
+      .reverse()
+      .find(
+        (i) =>
+          (i.classification === 'successful_payment' ||
+            i.classification === 'renewal_notice' ||
+            i.classification === 'trial_notice') &&
+          i.amount !== null &&
+          i.amount > 0
+      );
+
+    if (userEdit?.amount !== undefined && userEdit.amount !== null) {
+      detectedAmount = userEdit.amount;
+      amountOrigin = 'user_edited';
+    } else if (latestWithNewPrice && latestWithNewPrice.newAmountMentioned !== null) {
+      detectedAmount = latestWithNewPrice.newAmountMentioned;
+      amountOrigin = 'source_fact';
+    } else if (latestChargeOrRenewal && latestChargeOrRenewal.amount !== null) {
+      detectedAmount = latestChargeOrRenewal.amount;
+      amountOrigin = 'source_fact';
+    }
+
+    // Billing interval determination:
+    // 1. User edit
+    // 2. Explicit text in evidence
+    // 3. Date spacing across >= 2 successful payments
+    let billingInterval: BillingInterval = 'unknown';
+    let intervalOrigin: ValueOrigin = 'unavailable';
+    let intervalExplanation = 'No billing interval stated or inferable from single document.';
+
