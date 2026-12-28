@@ -378,3 +378,146 @@ export function buildSubscriptionCandidates(
     let intervalOrigin: ValueOrigin = 'unavailable';
     let intervalExplanation = 'No billing interval stated or inferable from single document.';
 
+    const explicitIntervalItem = [...items]
+      .reverse()
+      .find((i) => i.detectedInterval !== 'unknown');
+
+    const datedPaymentIsos = Array.from(
+      new Set(
+        successfulPayments
+          .map((p) => p.dateIso)
+          .filter((d): d is string => d !== null)
+      )
+    ).sort();
+
+    const spacingResult = inferIntervalFromDateSpacing(datedPaymentIsos);
+
+    if (userEdit?.billingInterval) {
+      billingInterval = userEdit.billingInterval;
+      intervalOrigin = 'user_edited';
+      intervalExplanation = `Manually set by user to ${userEdit.billingInterval}.`;
+    } else if (explicitIntervalItem) {
+      billingInterval = explicitIntervalItem.detectedInterval;
+      intervalOrigin = 'source_fact';
+      intervalExplanation = `Stated in source ("${explicitIntervalItem.intervalEvidenceText || explicitIntervalItem.detectedInterval}")${
+        spacingResult.explanation ? ` and corroborated by ${spacingResult.explanation.toLowerCase()}` : ''
+      }.`;
+    } else if (spacingResult.interval !== 'unknown' && spacingResult.explanation) {
+      billingInterval = spacingResult.interval;
+      intervalOrigin = 'inferred';
+      intervalExplanation = `Inferred from payment dates: ${spacingResult.explanation}.`;
+    }
+
+    // Confidence & Status Scoring (Deterministic & Explainable)
+    // RULE: "One invoice alone must not be marked as a confirmed recurring subscription."
+    // RULE: "Do not count refunds or failed payments as successful charges, and do not treat a trial reminder as proof that paid billing began."
+    const confidenceSignals: string[] = [];
+    let score = 0;
+
+    if (successfulPayments.length >= 2) {
+      score += 45;
+      confidenceSignals.push(
+        `${successfulPayments.length} successful paid charges recorded from ${displayMerchant}`
+      );
+    } else if (successfulPayments.length === 1) {
+      score += 20;
+      confidenceSignals.push(
+        'Only 1 paid invoice/receipt on file (a single invoice alone is never auto-confirmed as recurring)'
+      );
+    }
+
+    if (spacingResult.interval !== 'unknown' && spacingResult.explanation) {
+      score += 30;
+      confidenceSignals.push(spacingResult.explanation);
+    }
+
+    if (explicitIntervalItem) {
+      score += 20;
+      confidenceSignals.push(
+        `Explicit recurring cadence wording found ("${explicitIntervalItem.intervalEvidenceText}")`
+      );
+    }
+
+    if (renewalNotices.length > 0) {
+      score += 20;
+      confidenceSignals.push(
+        `${renewalNotices.length} renewal or price-update notice(s) corroborating subscription status`
+      );
+    }
+
+    if (items.some((i) => i.explicitRenewalDateIso !== null)) {
+      score += 15;
+      confidenceSignals.push(
+        'Explicit next billing / renewal date stated in source documentation'
+      );
+    }
+
+    if (trials.length > 0 && successfulPayments.length === 0) {
+      score = Math.min(score + 25, 48);
+      confidenceSignals.push(
+        'Free trial notice detected without subsequent paid charge confirmation yet'
+      );
+    }
+
+    if (refunds.length > 0) {
+      confidenceSignals.push(
+        `${refunds.length} refund record(s) excluded from successful charge count`
+      );
+    }
+
+    if (failedPayments.length > 0) {
+      confidenceSignals.push(
+        `${failedPayments.length} failed/declined payment notice(s) excluded from successful charge count`
+      );
+    }
+
+    if (oneTimePurchases.length > 0 && successfulPayments.length === 0 && explicitIntervalItem === undefined) {
+      score = Math.min(score, 20);
+      confidenceSignals.push(
+        'Appears to be a one-time purchase or standard receipt without recurring billing terms'
+      );
+    }
+
+    score = Math.max(10, Math.min(98, score));
+
+    let confidence: ConfidenceLevel = 'low';
+    if (
+      score >= 70 &&
+      (successfulPayments.length >= 2 ||
+        (successfulPayments.length === 1 && renewalNotices.length >= 1))
+    ) {
+      confidence = 'high';
+    } else if (score >= 40) {
+      confidence = 'medium';
+    } else {
+      confidence = 'low';
+    }
+
+    // Determine Status
+    // Remember: 1 invoice alone must NEVER be 'confirmed' automatically!
+    let defaultStatus: SubscriptionStatus = 'review_needed';
+    if (trials.length > 0 && successfulPayments.length === 0) {
+      defaultStatus = 'trial';
+    } else if (
+      confidence === 'high' &&
+      items.length >= 2 &&
+      (successfulPayments.length >= 2 ||
+        (successfulPayments.length >= 1 && renewalNotices.length >= 1))
+    ) {
+      defaultStatus = 'confirmed';
+    } else {
+      defaultStatus = 'review_needed';
+    }
+
+    const status: SubscriptionStatus = userEdit?.status || defaultStatus;
+    const statusOrigin: ValueOrigin = userEdit?.status ? 'user_edited' : 'inferred';
+
+    // Renewal Date Determination:
+    // 1. User edit
+    // 2. Explicit renewal date in latest notice/receipt
+    // 3. Explicit trial end date if in trial
+    // 4. Estimated from latest successful payment + supported interval (ONLY when recurrence is supported)
+    let nextRenewalDateIso: string | null = null;
+    let renewalOrigin: ValueOrigin = 'unavailable';
+    let renewalExplanation = 'No explicit renewal date found and recurrence interval is not yet established.';
+
