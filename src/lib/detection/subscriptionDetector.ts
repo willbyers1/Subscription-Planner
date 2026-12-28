@@ -521,3 +521,161 @@ export function buildSubscriptionCandidates(
     let renewalOrigin: ValueOrigin = 'unavailable';
     let renewalExplanation = 'No explicit renewal date found and recurrence interval is not yet established.';
 
+    const latestExplicitRenewal = [...items]
+      .reverse()
+      .find((i) => i.explicitRenewalDateIso !== null);
+
+    const latestTrialEnd = [...items]
+      .reverse()
+      .find((i) => i.trialEndDateIso !== null);
+
+    const latestPaidDateIso =
+      datedPaymentIsos.length > 0 ? datedPaymentIsos[datedPaymentIsos.length - 1] : null;
+
+    const recurrenceSupported =
+      billingInterval !== 'unknown' &&
+      (successfulPayments.length >= 2 ||
+        explicitIntervalItem !== undefined ||
+        userEdit?.billingInterval !== undefined);
+
+    if (userEdit?.nextRenewalDateIso !== undefined) {
+      nextRenewalDateIso = userEdit.nextRenewalDateIso;
+      renewalOrigin = 'user_edited';
+      renewalExplanation = 'Manually set by user.';
+    } else if (latestExplicitRenewal && latestExplicitRenewal.explicitRenewalDateIso) {
+      nextRenewalDateIso = latestExplicitRenewal.explicitRenewalDateIso;
+      renewalOrigin = 'source_fact';
+      renewalExplanation = `Stated explicitly in "${latestExplicitRenewal.documentLabel}" (${latestExplicitRenewal.explicitRenewalRaw || latestExplicitRenewal.explicitRenewalDateIso}).`;
+    } else if (status === 'trial' && latestTrialEnd && latestTrialEnd.trialEndDateIso) {
+      nextRenewalDateIso = latestTrialEnd.trialEndDateIso;
+      renewalOrigin = 'source_fact';
+      renewalExplanation = `Trial scheduled to end on ${latestTrialEnd.trialEndDateIso} per "${latestTrialEnd.documentLabel}".`;
+    } else if (recurrenceSupported && latestPaidDateIso && billingInterval !== 'unknown') {
+      const estimated = addIntervalToIsoDate(latestPaidDateIso, billingInterval);
+      if (estimated) {
+        nextRenewalDateIso = estimated;
+        renewalOrigin = 'estimated';
+        renewalExplanation = `Estimated by adding 1 ${billingInterval} cycle to last paid charge on ${latestPaidDateIso}.`;
+      }
+    }
+
+    // Price change detection
+    const priceChanges = detectPriceChangesForGroup(items, currency);
+    if (priceChanges.length > 0) {
+      const latestChange = priceChanges[priceChanges.length - 1];
+      const sign = latestChange.absoluteChange > 0 ? '+' : '';
+      confidenceSignals.push(
+        `Price change detected: ${latestChange.currency} ${latestChange.oldAmount.toFixed(2)} → ${latestChange.newAmount.toFixed(2)} (${sign}${latestChange.percentageChange.toFixed(1)}%)`
+      );
+    }
+
+    // Cost estimates
+    const costEst = calculateCostEstimates(detectedAmount, billingInterval, currency);
+
+    // Aggregate and deduplicate links across group items
+    const seenLinkUrls = new Set<string>();
+    const cancellationLinks: ExtractedLink[] = [];
+    for (const item of [...items].reverse()) {
+      for (const link of item.links) {
+        if (!seenLinkUrls.has(link.url)) {
+          seenLinkUrls.add(link.url);
+          cancellationLinks.push(link);
+        }
+      }
+    }
+
+    candidates.push({
+      id: subId,
+      groupKey,
+      displayMerchant,
+      merchantOrigin,
+      rawMerchantVariants: rawVariants,
+      status,
+      statusOrigin,
+      confidence,
+      confidenceScore: score,
+      confidenceSignals,
+      currency,
+      currencyOrigin,
+      currentAmount: detectedAmount,
+      amountOrigin,
+      billingInterval,
+      intervalOrigin,
+      intervalExplanation,
+      nextRenewalDateIso,
+      renewalOrigin,
+      renewalExplanation,
+      estimatedMonthlyCost: costEst.estimatedMonthlyCost,
+      estimatedAnnualCost: costEst.estimatedAnnualCost,
+      costEstimateNotes: costEst.notes,
+      priceChanges,
+      evidenceIds: items.map((i) => i.id),
+      successfulChargeCount: successfulPayments.length,
+      renewalNoticeCount: renewalNotices.length,
+      trialCount: trials.length,
+      refundCount: refunds.length,
+      failedPaymentCount: failedPayments.length,
+      oneTimeCount: oneTimePurchases.length,
+      cancellationLinks,
+      userEdits: userEdit,
+    });
+  }
+
+  // Sort: confirmed & review_needed with high confidence first, then by merchant name
+  const statusOrder: Record<SubscriptionStatus, number> = {
+    confirmed: 1,
+    review_needed: 2,
+    trial: 3,
+    cancelled_or_ended: 4,
+    rejected: 5,
+  };
+
+  return candidates.sort((a, b) => {
+    if (statusOrder[a.status] !== statusOrder[b.status]) {
+      return statusOrder[a.status] - statusOrder[b.status];
+    }
+    if (b.confidenceScore !== a.confidenceScore) {
+      return b.confidenceScore - a.confidenceScore;
+    }
+    return a.displayMerchant.localeCompare(b.displayMerchant);
+  });
+}
+
+/**
+ * Summarizes estimated monthly and annual costs strictly per currency.
+ * Never combines currencies or converts them with implicit exchange rates.
+ */
+export function summarizeCostsByCurrency(
+  subscriptions: SubscriptionCandidate[]
+): CurrencySummary[] {
+  const byCurrency = new Map<string, CurrencySummary>();
+
+  for (const sub of subscriptions) {
+    // Include confirmed subscriptions (and optionally review_needed only if confirmed, let's summarize active confirmed subscriptions clearly)
+    if (sub.status !== 'confirmed') continue;
+    const curr = sub.currency || 'UNSPECIFIED';
+    const existing = byCurrency.get(curr) || {
+      currency: curr,
+      activeSubscriptionCount: 0,
+      estimatedMonthlyTotal: 0,
+      estimatedAnnualTotal: 0,
+      excludedUnknownIntervalCount: 0,
+    };
+
+    existing.activeSubscriptionCount += 1;
+    if (sub.estimatedMonthlyCost !== null && sub.estimatedAnnualCost !== null) {
+      existing.estimatedMonthlyTotal =
+        Math.round((existing.estimatedMonthlyTotal + sub.estimatedMonthlyCost) * 100) / 100;
+      existing.estimatedAnnualTotal =
+        Math.round((existing.estimatedAnnualTotal + sub.estimatedAnnualCost) * 100) / 100;
+    } else {
+      existing.excludedUnknownIntervalCount += 1;
+    }
+
+    byCurrency.set(curr, existing);
+  }
+
+  return Array.from(byCurrency.values()).sort((a, b) =>
+    a.currency.localeCompare(b.currency)
+  );
+}
