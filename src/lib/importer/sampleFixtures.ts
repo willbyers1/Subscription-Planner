@@ -139,3 +139,46 @@ endobj
 trailer << /Root 1 0 R >>
 %%EOF`;
 
+  const encoder = new TextEncoder();
+  return encoder.encode(pdfString).buffer;
+}
+
+/**
+ * Creates an in-memory batch of real-format .eml, .mbox, and .pdf files for user-initiated inspection.
+ */
+export function createSampleInspectionFiles(): ProcessSingleFileInput[] {
+  const pdfBuffer = buildMinimalTextPdfBuffer([
+    'Chronos Security VPN Ltd - Annual Invoice',
+    'Invoice Date: 2026-10-05',
+    'Receipt ID: CHR-2026-8841',
+    'Subscription Plan: Chronos VPN Annual Plan (billed annually)',
+    'Total Amount Paid: GBP 59.88',
+    'Next billing date: 2027-10-05',
+    'Cancel subscription: https://chronosvpn.co.uk/account/cancel-subscription',
+  ]);
+
+  const makeTextFile = (filename: string, mimeType: string, content: string): ProcessSingleFileInput => {
+    const encoded = new TextEncoder().encode(content);
+    return {
+      filename,
+      sizeBytes: encoded.byteLength,
+      mimeType,
+      readText: async () => content,
+      readArrayBuffer: async () => encoded.buffer,
+    };
+  };
+
+  return [
+    makeTextFile('nimbuscloud-receipt-2026-08.eml', 'message/rfc822', SAMPLE_EML_CLOUD_AUG),
+    makeTextFile('nimbuscloud-receipt-2026-09.eml', 'message/rfc822', SAMPLE_EML_CLOUD_SEP),
+    makeTextFile('nimbuscloud-receipt-2026-10-price-increase.eml', 'message/rfc822', SAMPLE_EML_CLOUD_OCT_PRICE_UP),
+    makeTextFile('mailbox-subscriptions-export-2026.mbox', 'application/mbox', SAMPLE_MBOX_BUNDLE),
+    {
+      filename: 'chronos-vpn-annual-invoice.pdf',
+      sizeBytes: pdfBuffer.byteLength,
+      mimeType: 'application/pdf',
+      readText: async () => '',
+      readArrayBuffer: async () => pdfBuffer,
+    },
+  ];
+}
