@@ -115,3 +115,138 @@ export async function processSingleImportedFile(
       getUnsupportedFormatExplanation(fileInput.filename)
     );
   }
+
+  if (fileInput.sizeBytes === 0) {
+    return makeFailure('EMPTY_FILE', 'The selected file is empty (0 bytes).');
+  }
+
+  if (fileInput.sizeBytes > MAX_FILE_SIZE_BYTES) {
+    return makeFailure(
+      'FILE_TOO_LARGE',
+      `File exceeds the 50 MB local safety limit (${(fileInput.sizeBytes / (1024 * 1024)).toFixed(1)} MB).`
+    );
+  }
+
+  try {
+    let extractedCandidates: EvidenceItem[] = [];
+    let fileWarnings: string[] = [];
+    let contentFingerprint = baseId;
+
+    if (fileType === 'eml') {
+      const rawText = await fileInput.readText();
+      contentFingerprint = `src_${computeStableHash(rawText.slice(0, 4096))}`;
+      const res = await parseEmlFile(rawText);
+      if (res.errorMessage) {
+        return makeFailure('MALFORMED_CONTENT', res.errorMessage, res.warnings);
+      }
+      fileWarnings = res.warnings;
+      extractedCandidates = res.emails.map((email) =>
+        extractEvidenceFromEmail(email, {
+          sourceFileId: baseId,
+          sourceFilename: fileInput.filename,
+          sourceType: 'eml',
+        })
+      );
+    } else if (fileType === 'mbox') {
+      const rawText = await fileInput.readText();
+      contentFingerprint = `src_${computeStableHash(rawText.slice(0, 4096))}`;
+      const res = await parseMboxFile(rawText);
+      if (res.errorMessage) {
+        return makeFailure('MALFORMED_CONTENT', res.errorMessage, res.warnings);
+      }
+      fileWarnings = res.warnings;
+      extractedCandidates = res.emails.map((email) =>
+        extractEvidenceFromEmail(email, {
+          sourceFileId: baseId,
+          sourceFilename: fileInput.filename,
+          sourceType: 'mbox',
+        })
+      );
+    } else if (fileType === 'json-export') {
+      const rawText = await fileInput.readText();
+      contentFingerprint = `src_${computeStableHash(rawText.slice(0, 4096))}`;
+      const res = parseJsonEmailExport(rawText);
+      if (res.errorMessage) {
+        return makeFailure('UNSUPPORTED_FORMAT', res.errorMessage, res.warnings);
+      }
+      fileWarnings = res.warnings;
+      extractedCandidates = res.emails.map((email) =>
+        extractEvidenceFromEmail(email, {
+          sourceFileId: baseId,
+          sourceFilename: fileInput.filename,
+          sourceType: 'json-export',
+        })
+      );
+    } else if (fileType === 'pdf') {
+      const buffer = await fileInput.readArrayBuffer();
+      const pdfRes = await extractPdfTextInBrowser(buffer);
+      if (pdfRes.errorMessage) {
+        return makeFailure('MALFORMED_CONTENT', pdfRes.errorMessage, pdfRes.warnings);
+      }
+      if (pdfRes.isScannedOrNoText) {
+        return makeFailure(
+          'SCANNED_PDF_NO_TEXT',
+          pdfRes.warnings[0] ||
+            'Scanned or image-only PDF: no selectable text found. Local-only mode does not use cloud OCR.',
+          pdfRes.warnings
+        );
+      }
+      fileWarnings = pdfRes.warnings;
+      extractedCandidates = extractEvidenceFromPdfPages(pdfRes.pages, {
+        sourceFileId: baseId,
+        sourceFilename: fileInput.filename,
+      });
+    }
+
+    // Deduplicate against existing fingerprints
+    const newEvidence: EvidenceItem[] = [];
+    let duplicateCount = 0;
+
+    for (const item of extractedCandidates) {
+      if (existingFingerprints.has(item.fingerprint)) {
+        duplicateCount += 1;
+      } else {
+        existingFingerprints.add(item.fingerprint);
+        newEvidence.push(item);
+      }
+    }
+
+    if (duplicateCount > 0) {
+      fileWarnings.push(
+        `Skipped ${duplicateCount} duplicate message/invoice record(s) already present in your workspace.`
+      );
+    }
+
+    const status = fileWarnings.length > 0 ? 'warning' : 'parsed';
+    const sourceRecord: SourceFileRecord = {
+      id: baseId,
+      filename: fileInput.filename,
+      fileType,
+      sizeBytes: fileInput.sizeBytes,
+      importedAt,
+      fingerprint: contentFingerprint,
+      itemCount: newEvidence.length,
+      duplicateCount,
+      status,
+      warnings: fileWarnings,
+    };
+
+    return {
+      sourceRecord,
+      newEvidence,
+      batchResult: {
+        filename: fileInput.filename,
+        fileType,
+        status,
+        addedEvidenceCount: newEvidence.length,
+        duplicateCount,
+        warnings: fileWarnings,
+      },
+    };
+  } catch {
+    return makeFailure(
+      'PARSE_EXCEPTION',
+      'An unexpected parsing error occurred while reading this file locally.'
+    );
+  }
+}
