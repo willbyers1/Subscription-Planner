@@ -220,3 +220,146 @@ export function extractTrialEndDate(text: string): string | null {
     `\\b(?:free trial ends|trial ends|trial period ends|trial expires)\\s*(?:on)?\\s*[:\\-]?\\s*${datePattern}`,
     'i'
   );
+  const match = regex.exec(text);
+  if (match && match[1]) {
+    return parseFlexibleDate(match[1]).dateIso;
+  }
+  return null;
+}
+
+/**
+ * Adds a billing interval to an ISO date (YYYY-MM-DD), clamping month-ends and leap years accurately.
+ * Example: 2026-01-31 + 1 month -> 2026-02-28; 2024-01-31 + 1 month -> 2024-02-29; 2024-02-29 + 1 year -> 2025-02-28.
+ */
+export function addIntervalToIsoDate(baseIso: string, interval: BillingInterval): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(baseIso);
+  if (!match) return null;
+
+  const year = Number.parseInt(match[1], 10);
+  const month = Number.parseInt(match[2], 10);
+  const day = Number.parseInt(match[3], 10);
+
+  if (!isValidCalendarDate(year, month, day)) return null;
+
+  if (interval === 'weekly') {
+    const dt = new Date(Date.UTC(year, month - 1, day + 7));
+    return toIsoDateString(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+  }
+
+  let monthsToAdd = 0;
+  if (interval === 'monthly') monthsToAdd = 1;
+  else if (interval === 'quarterly') monthsToAdd = 3;
+  else if (interval === 'semiannual') monthsToAdd = 6;
+  else if (interval === 'annual') monthsToAdd = 12;
+  else return null;
+
+  const totalMonths = (year * 12 + (month - 1)) + monthsToAdd;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = (totalMonths % 12) + 1;
+  const maxDayInTarget = getDaysInMonth(targetYear, targetMonth);
+  const clampedDay = Math.min(day, maxDayInTarget);
+
+  return toIsoDateString(targetYear, targetMonth, clampedDay);
+}
+
+/**
+ * Calculates calendar days between two YYYY-MM-DD dates.
+ */
+export function daysBetweenIsoDates(startIso: string, endIso: string): number {
+  const s = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startIso);
+  const e = /^(\d{4})-(\d{2})-(\d{2})$/.exec(endIso);
+  if (!s || !e) return 0;
+  const utcStart = Date.UTC(Number(s[1]), Number(s[2]) - 1, Number(s[3]));
+  const utcEnd = Date.UTC(Number(e[1]), Number(e[2]) - 1, Number(e[3]));
+  return Math.round((utcEnd - utcStart) / (1000 * 60 * 60 * 24));
+}
+
+export interface ParsedAmountCurrency {
+  amount: number | null;
+  currency: string | null;
+  previousAmountMentioned: number | null;
+  newAmountMentioned: number | null;
+}
+
+const SYMBOL_TO_CURRENCY: Record<string, string> = {
+  '$': 'USD',
+  'US$': 'USD',
+  'CA$': 'CAD',
+  'C$': 'CAD',
+  'A$': 'AUD',
+  'AU$': 'AUD',
+  '€': 'EUR',
+  '£': 'GBP',
+  '¥': 'JPY',
+  'CHF': 'CHF',
+  '₹': 'INR',
+  'R$': 'BRL',
+  'PLN': 'PLN',
+  'zł': 'PLN',
+  'SEK': 'SEK',
+  'NOK': 'NOK',
+  'DKK': 'DKK',
+};
+
+/**
+ * Normalizes a numeric string like "1,299.50", "1.299,50", "19,99", "19.99" into a float.
+ */
+export function parseLocalizedNumber(rawNum: string): number | null {
+  const cleaned = rawNum.trim().replace(/\s+/g, '');
+  if (!cleaned) return null;
+
+  const lastComma = cleaned.lastIndexOf(',');
+  const lastDot = cleaned.lastIndexOf('.');
+
+  let normalized = cleaned;
+  if (lastComma > -1 && lastDot > -1) {
+    if (lastComma > lastDot) {
+      // European format: 1.299,50
+      normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    } else {
+      // US/UK format: 1,299.50
+      normalized = cleaned.replace(/,/g, '');
+    }
+  } else if (lastComma > -1) {
+    // Check if comma is decimal separator (e.g. 19,99) or thousands separator (e.g. 1,000)
+    const afterComma = cleaned.slice(lastComma + 1);
+    if (afterComma.length === 2 || afterComma.length === 1) {
+      normalized = cleaned.replace(',', '.');
+    } else {
+      normalized = cleaned.replace(/,/g, '');
+    }
+  }
+
+  const val = Number.parseFloat(normalized);
+  if (!Number.isFinite(val) || val < 0 || val > 1000000) return null;
+  return Math.round(val * 100) / 100;
+}
+
+function parseSingleCurrencyToken(token: string): { amount: number; currency: string } | null {
+  // Match Prefix Currency/Symbol + Number (e.g. "$19.99", "US$ 24.00", "EUR 14,99", "£9.99")
+  const prefixMatch =
+    /^(US\$|CA\$|C\$|AU\$|A\$|R\$|CHF|USD|EUR|GBP|CAD|AUD|JPY|INR|PLN|SEK|NOK|DKK|[$€£¥₹])\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)$/i.exec(
+      token.trim()
+    );
+  if (prefixMatch) {
+    const rawSym = prefixMatch[1].toUpperCase();
+    const currency = SYMBOL_TO_CURRENCY[rawSym] || SYMBOL_TO_CURRENCY[prefixMatch[1]] || rawSym;
+    const amount = parseLocalizedNumber(prefixMatch[2]);
+    if (amount !== null) return { amount, currency };
+  }
+
+  // Match Number + Suffix Currency/Symbol (e.g. "19,99 €", "29.00 USD", "149,00 PLN")
+  const suffixMatch =
+    /^(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(USD|EUR|GBP|CAD|AUD|JPY|CHF|INR|PLN|SEK|NOK|DKK|[$€£¥₹]|zł)$/i.exec(
+      token.trim()
+    );
+  if (suffixMatch) {
+    const rawSym = suffixMatch[2];
+    const currency =
+      SYMBOL_TO_CURRENCY[rawSym] || SYMBOL_TO_CURRENCY[rawSym.toUpperCase()] || rawSym.toUpperCase();
+    const amount = parseLocalizedNumber(suffixMatch[1]);
+    if (amount !== null) return { amount, currency };
+  }
+
+  return null;
+}
