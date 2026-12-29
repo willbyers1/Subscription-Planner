@@ -78,3 +78,145 @@ export function parseFlexibleDate(rawInput: string | null | undefined): ParsedDa
       if (iso) return { dateIso: iso, dateRaw: raw, ambiguous: false };
     }
   }
+
+  // 3. Textual DD Month YYYY (e.g. "23 Oct 2026" or "23 October 2026" or RFC 2822 "Fri, 23 Oct 2026 10:20:00 +0000")
+  const dmyText = /\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})\b/.exec(raw);
+  if (dmyText) {
+    const day = Number.parseInt(dmyText[1], 10);
+    const mKey = dmyText[2].toLowerCase();
+    const month = MONTH_INDEX[mKey];
+    const year = Number.parseInt(dmyText[3], 10);
+    if (month) {
+      const iso = toIsoDateString(year, month, day);
+      if (iso) return { dateIso: iso, dateRaw: raw, ambiguous: false };
+    }
+  }
+
+  // 4. Numeric DD.MM.YYYY (European dot format)
+  const dotMatch = /\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/.exec(raw);
+  if (dotMatch) {
+    const d = Number.parseInt(dotMatch[1], 10);
+    const m = Number.parseInt(dotMatch[2], 10);
+    const y = Number.parseInt(dotMatch[3], 10);
+    const iso = toIsoDateString(y, m, d);
+    const ambiguous = d <= 12 && m <= 12 && d !== m;
+    return { dateIso: iso, dateRaw: raw, ambiguous };
+  }
+
+  // 5. Numeric slash format MM/DD/YYYY or DD/MM/YYYY
+  const slashMatch = /\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(raw);
+  if (slashMatch) {
+    const first = Number.parseInt(slashMatch[1], 10);
+    const second = Number.parseInt(slashMatch[2], 10);
+    const year = Number.parseInt(slashMatch[3], 10);
+
+    if (first > 12 && second <= 12) {
+      // Unambiguously DD/MM/YYYY
+      return {
+        dateIso: toIsoDateString(year, second, first),
+        dateRaw: raw,
+        ambiguous: false,
+      };
+    }
+    if (second > 12 && first <= 12) {
+      // Unambiguously MM/DD/YYYY
+      return {
+        dateIso: toIsoDateString(year, first, second),
+        dateRaw: raw,
+        ambiguous: false,
+      };
+    }
+    // Both <= 12: default to MM/DD/YYYY (US convention) and mark ambiguous if first !== second
+    const iso = toIsoDateString(year, first, second);
+    return {
+      dateIso: iso,
+      dateRaw: raw,
+      ambiguous: iso !== null && first !== second,
+    };
+  }
+
+  return { dateIso: null, dateRaw: raw, ambiguous: false };
+}
+
+/**
+ * Extracts a date from document body text when header date is unavailable (e.g. PDF invoices).
+ */
+export function extractDocumentDateFromText(text: string): ParsedDateResult {
+  if (!text) return { dateIso: null, dateRaw: null, ambiguous: false };
+
+  const labeledPatterns = [
+    /\b(?:invoice date|date of issue|billing date|payment date|receipt date|date paid|date)\s*[:\-]?\s*([A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}[/.]\d{1,2}[/.]\d{4})/i,
+  ];
+
+  for (const pattern of labeledPatterns) {
+    const match = pattern.exec(text);
+    if (match) {
+      const parsed = parseFlexibleDate(match[1]);
+      if (parsed.dateIso) return parsed;
+    }
+  }
+
+  // Fallback to first unambiguous date in the top 600 chars
+  const head = text.slice(0, 600);
+  const genericPatterns = [
+    /\b\d{4}-\d{2}-\d{2}\b/,
+    /\b[A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b/,
+    /\b\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}\b/,
+    /\b\d{1,2}[/.]\d{1,2}[/.]\d{4}\b/,
+  ];
+
+  for (const pattern of genericPatterns) {
+    const match = pattern.exec(head);
+    if (match) {
+      const parsed = parseFlexibleDate(match[0]);
+      if (parsed.dateIso) return parsed;
+    }
+  }
+
+  return { dateIso: null, dateRaw: null, ambiguous: false };
+}
+
+/**
+ * Extracts an explicit next renewal / next billing date from text when stated.
+ */
+export function extractExplicitRenewalDate(text: string): { dateIso: string | null; raw: string | null } {
+  if (!text) return { dateIso: null, raw: null };
+
+  const datePattern =
+    '([A-Za-z]{3,9}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4}|\\d{1,2}\\s+[A-Za-z]{3,9}\\s+\\d{4}|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[/.]\\d{1,2}[/.]\\d{4})';
+
+  const renewalMatchers = [
+    new RegExp(
+      `\\b(?:next billing date|next payment date|renews on|will renew on|auto-renews on|renewal date|next charge on|will be charged on|subscription renews)\\s*[:\\-]?\\s*${datePattern}`,
+      'i'
+    ),
+    new RegExp(
+      `\\b(?:automatically renew(?:s)?|charged automatically)\\s+(?:on\\s+)?${datePattern}`,
+      'i'
+    ),
+  ];
+
+  for (const regex of renewalMatchers) {
+    const match = regex.exec(text);
+    if (match && match[1]) {
+      const parsed = parseFlexibleDate(match[1]);
+      if (parsed.dateIso) {
+        return { dateIso: parsed.dateIso, raw: match[0].trim() };
+      }
+    }
+  }
+
+  return { dateIso: null, raw: null };
+}
+
+/**
+ * Extracts an explicit trial ending date when stated.
+ */
+export function extractTrialEndDate(text: string): string | null {
+  if (!text) return null;
+  const datePattern =
+    '([A-Za-z]{3,9}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4}|\\d{1,2}\\s+[A-Za-z]{3,9}\\s+\\d{4}|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[/.]\\d{1,2}[/.]\\d{4})';
+  const regex = new RegExp(
+    `\\b(?:free trial ends|trial ends|trial period ends|trial expires)\\s*(?:on)?\\s*[:\\-]?\\s*${datePattern}`,
+    'i'
+  );
