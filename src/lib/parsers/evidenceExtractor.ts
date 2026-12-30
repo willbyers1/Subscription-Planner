@@ -312,3 +312,157 @@ export function extractEvidenceFromEmail(
     ? `${email.textBody.trim()}\n${plainFromHtml}`
     : plainFromHtml;
 
+  const merchantInfo = normalizeMerchantIdentity({
+    fromName: email.fromName,
+    fromAddress: email.fromAddress,
+    subject: email.subject,
+    bodyText,
+  });
+
+  // Parse header date first, fallback to body date
+  let dateParsed = parseFlexibleDate(email.dateHeader);
+  if (!dateParsed.dateIso) {
+    dateParsed = extractDocumentDateFromText(bodyText);
+  }
+
+  const combinedText = `${email.subject}\n${bodyText}`;
+  const amountInfo = extractAmountsAndCurrency(combinedText);
+  const intervalInfo = extractBillingInterval(combinedText);
+  const renewalInfo = extractExplicitRenewalDate(combinedText);
+  const trialEndIso = extractTrialEndDate(combinedText);
+  const receiptId = extractReceiptIdentifier(combinedText);
+
+  const classInfo = classifyDocument({
+    subject: email.subject,
+    bodyText,
+    amount: amountInfo.amount,
+    previousAmountMentioned: amountInfo.previousAmountMentioned,
+    newAmountMentioned: amountInfo.newAmountMentioned,
+  });
+
+  // Stable deduplication fingerprint: combines messageId, sender, date, amount, receiptId, subject, and body excerpt hash.
+  // Never deduplicates merely because subjects match!
+  const bodyHash = computeStableHash(bodyText.replace(/\s+/g, ' ').trim().slice(0, 600));
+  const fingerprintSeed = [
+    email.messageId || '',
+    email.fromAddress.toLowerCase(),
+    dateParsed.dateIso || dateParsed.dateRaw || '',
+    amountInfo.amount !== null ? String(amountInfo.amount) : '',
+    amountInfo.currency || '',
+    receiptId || '',
+    email.subject.trim(),
+    bodyHash,
+  ].join('|');
+
+  const fingerprint = `fp_${computeStableHash(fingerprintSeed)}`;
+  const evidenceId = `ev_${fingerprint.slice(3)}`;
+
+  // Also include List-Unsubscribe header URL if present
+  const syntheticHtmlWithHeader = email.listUnsubscribeHeader
+    ? `${email.htmlBody || ''}\n<a href="${email.listUnsubscribeHeader.replace(/[<>]/g, '').split(',')[0].trim()}">List-Unsubscribe header link</a>`
+    : email.htmlBody;
+
+  const links = extractSafeLinks(syntheticHtmlWithHeader, bodyText, {
+    sourceEvidenceId: evidenceId,
+    sourceFilename: sourceMeta.sourceFilename,
+    sourceDocumentLabel: email.subject,
+    sourcePage: null,
+    senderDomain: merchantInfo.senderDomain,
+    normalizedMerchant: merchantInfo.normalizedMerchant,
+  });
+
+  const excerpt = buildRelevantExcerpt(bodyText || email.subject);
+
+  return {
+    id: evidenceId,
+    sourceFileId: sourceMeta.sourceFileId,
+    sourceFilename: sourceMeta.sourceFilename,
+    sourceType: sourceMeta.sourceType,
+    fingerprint,
+    documentLabel: email.subject,
+    rawMerchant: merchantInfo.rawMerchant,
+    normalizedMerchant: merchantInfo.normalizedMerchant,
+    merchantDomain: merchantInfo.merchantDomain,
+    senderAddress: email.fromAddress,
+    senderDomain: merchantInfo.senderDomain,
+    dateIso: dateParsed.dateIso,
+    dateRaw: dateParsed.dateRaw,
+    dateAmbiguous: dateParsed.ambiguous,
+    amount: amountInfo.amount,
+    currency: amountInfo.currency,
+    previousAmountMentioned: amountInfo.previousAmountMentioned,
+    newAmountMentioned: amountInfo.newAmountMentioned,
+    detectedInterval: intervalInfo.interval,
+    intervalEvidenceText: intervalInfo.evidenceText,
+    classification: classInfo.classification,
+    classificationReasons: classInfo.reasons,
+    explicitRenewalDateIso: renewalInfo.dateIso,
+    explicitRenewalRaw: renewalInfo.raw,
+    trialEndDateIso: trialEndIso,
+    receiptId,
+    ambiguityFlags: classInfo.ambiguityFlags,
+    excerpt,
+    pdfPage: null,
+    links,
+  };
+}
+
+/**
+ * Extracts normalized EvidenceItem(s) from a parsed PDF document.
+ * Preserves PDF page numbers for provenance.
+ */
+export function extractEvidenceFromPdfPages(
+  pages: Array<{ pageNumber: number; text: string }>,
+  sourceMeta: {
+    sourceFileId: string;
+    sourceFilename: string;
+  }
+): EvidenceItem[] {
+  if (pages.length === 0) return [];
+
+  // Combine pages or extract per-page if multiple distinct invoices exist
+  const fullText = pages.map((p) => p.text).join('\n\n');
+  const primaryPage = pages[0].pageNumber;
+
+  // Derive document title from first line or filename
+  const firstLine = pages[0].text.split(/\n|\s{3,}/)[0]?.slice(0, 70)?.trim() || '';
+  const docLabel = firstLine
+    ? `${sourceMeta.sourceFilename} — ${firstLine}`
+    : sourceMeta.sourceFilename;
+
+  const merchantInfo = normalizeMerchantIdentity({
+    fromName: '',
+    fromAddress: '',
+    subject: docLabel,
+    bodyText: fullText,
+  });
+
+  const dateParsed = extractDocumentDateFromText(fullText);
+  const amountInfo = extractAmountsAndCurrency(fullText);
+  const intervalInfo = extractBillingInterval(fullText);
+  const renewalInfo = extractExplicitRenewalDate(fullText);
+  const trialEndIso = extractTrialEndDate(fullText);
+  const receiptId = extractReceiptIdentifier(fullText);
+
+  const classInfo = classifyDocument({
+    subject: docLabel,
+    bodyText: fullText,
+    amount: amountInfo.amount,
+    previousAmountMentioned: amountInfo.previousAmountMentioned,
+    newAmountMentioned: amountInfo.newAmountMentioned,
+  });
+
+  const bodyHash = computeStableHash(fullText.replace(/\s+/g, ' ').trim().slice(0, 800));
+  const fingerprintSeed = [
+    'pdf',
+    sourceMeta.sourceFilename,
+    dateParsed.dateIso || '',
+    amountInfo.amount !== null ? String(amountInfo.amount) : '',
+    amountInfo.currency || '',
+    receiptId || '',
+    bodyHash,
+  ].join('|');
+
+  const fingerprint = `fp_${computeStableHash(fingerprintSeed)}`;
+  const evidenceId = `ev_${fingerprint.slice(3)}`;
+
