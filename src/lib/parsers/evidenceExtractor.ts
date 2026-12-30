@@ -157,3 +157,158 @@ export function classifyDocument(params: {
   const reasons: string[] = [];
   const ambiguityFlags: string[] = [];
 
+  // Detect ambiguity/modifier flags for price comparisons
+  if (/\b(discount|promo code|coupon|special offer|introductory rate|first month off|% off)\b/i.test(combined)) {
+    ambiguityFlags.push('Discount or promotional pricing mentioned');
+  }
+  if (/\b(vat|gst|sales tax|tax included|plus tax|tax rate)\b/i.test(combined)) {
+    ambiguityFlags.push('Tax or VAT mentioned');
+  }
+  if (/\b(prorated|proration|partial month|credit applied|unused time)\b/i.test(combined)) {
+    ambiguityFlags.push('Proration or credit adjustment mentioned');
+  }
+  if (/\b(plan change|upgraded to|downgraded to|switched plan|new tier|added seats)\b/i.test(combined)) {
+    ambiguityFlags.push('Plan tier or seat change mentioned');
+  }
+  if (/\b(setup fee|one-time fee|activation fee|installation fee|overage)\b/i.test(combined)) {
+    ambiguityFlags.push('One-off or setup/overage fee mentioned');
+  }
+
+  // 1. Refund check (must not be counted as a successful payment)
+  if (
+    /\b(refund(?:ed)?|credit memo|reimbursement|money returned|we've issued a refund|refund confirmation|charge reversed)\b/i.test(
+      combined
+    )
+  ) {
+    reasons.push('Contains explicit refund/reversal terminology');
+    return { classification: 'refund', reasons, ambiguityFlags };
+  }
+
+  // 2. Failed payment check (must not be counted as a successful payment)
+  if (
+    /\b(payment failed|charge failed|declined|unable to process (?:your )?payment|action required: update (?:your )?payment|past due|card expired|retry payment|unsuccessful charge)\b/i.test(
+      combined
+    )
+  ) {
+    reasons.push('Indicates a declined or failed payment attempt');
+    return { classification: 'failed_payment', reasons, ambiguityFlags };
+  }
+
+  const isExplicitPaidReceipt =
+    /\b(amount paid|total amount paid|thank you for your (?:recurring )?payment|payment received|paid in full)\b/i.test(
+      combined
+    ) &&
+    params.amount !== null &&
+    params.amount > 0;
+
+  // 3. Price increase / price update notice check (when not already a completed payment receipt)
+  if (
+    !isExplicitPaidReceipt &&
+    ((params.previousAmountMentioned !== null && params.newAmountMentioned !== null) ||
+      /\b(price update|price increase|price change|subscription price is increasing|new price|rate increase|updating our prices)\b/i.test(
+        combined
+      ))
+  ) {
+    reasons.push('Explicitly announces a subscription price change or update');
+    return { classification: 'price_increase_notice', reasons, ambiguityFlags };
+  }
+
+  // 4. Trial notice check (must not be treated as proof that paid billing began)
+  if (
+    /\b(free trial|trial period|your trial (?:is ending|ends|started)|welcome to your trial|days left in your trial|trial reminder)\b/i.test(
+      combined
+    ) &&
+    !/\b(trial has ended and your card was charged|amount paid:\s*[$€£¥]?[1-9])\b/i.test(combined)
+  ) {
+    reasons.push('References an active or ending free trial rather than a completed paid charge');
+    return { classification: 'trial_notice', reasons, ambiguityFlags };
+  }
+
+  // 5. Renewal notice check (upcoming charge reminder, not yet charged)
+  if (
+    /\b(upcoming renewal|will renew soon|renewal reminder|auto-renewal notice|your subscription will automatically renew|scheduled to renew|before your next billing date)\b/i.test(
+      combined
+    ) &&
+    !/\b(payment received|thank you for your payment|amount paid|paid in full)\b/i.test(combined)
+  ) {
+    reasons.push('Notifies of an upcoming scheduled renewal rather than a past charge');
+    return { classification: 'renewal_notice', reasons, ambiguityFlags };
+  }
+
+  // 6. Check for subscription/recurring indicators vs one-time purchase vs marketing
+  const hasSubscriptionTerms =
+    /\b(subscription|membership|recurring|monthly plan|annual plan|yearly plan|auto-renew|next billing date|billing cycle|billing period|per month|\/mo\b|per year|\/yr\b)\b/i.test(
+      combined
+    );
+
+  const hasPaymentTerms =
+    /\b(receipt|invoice|payment received|thank you for your payment|amount paid|amount charged|charged to your|paid on|billing statement|transaction id)\b/i.test(
+      combined
+    );
+
+  const hasShippingOneTimeTerms =
+    /\b(order shipped|shipping address|tracking number|delivery estimate|items in your order)\b/i.test(
+      combined
+    ) && !hasSubscriptionTerms;
+
+  if (hasShippingOneTimeTerms) {
+    reasons.push('Contains physical order/shipping terminology without recurring billing terms');
+    return { classification: 'one_time_purchase', reasons, ambiguityFlags };
+  }
+
+  if (hasPaymentTerms && params.amount !== null && params.amount > 0) {
+    reasons.push('Contains payment/receipt confirmation with a positive monetary amount');
+    if (hasSubscriptionTerms) {
+      reasons.push('Includes recurring subscription or billing cycle terminology');
+    }
+    return { classification: 'successful_payment', reasons, ambiguityFlags };
+  }
+
+  if (hasSubscriptionTerms && params.amount !== null && params.amount > 0) {
+    reasons.push('Contains subscription terminology and a monetary amount');
+    return { classification: 'successful_payment', reasons, ambiguityFlags };
+  }
+
+  // 7. Marketing / promotional check
+  if (
+    /\b(special offer|limited time|upgrade now|subscribe today|come back to|we miss you|newsletter|unsubscribe from marketing)\b/i.test(
+      lower
+    )
+  ) {
+    reasons.push('Promotional or marketing communication without billing transaction evidence');
+    return { classification: 'marketing', reasons, ambiguityFlags };
+  }
+
+  if (hasPaymentTerms) {
+    reasons.push('Contains receipt or invoice wording');
+    return { classification: 'one_time_purchase', reasons, ambiguityFlags };
+  }
+
+  reasons.push('No definitive payment, trial, or subscription renewal markers detected');
+  return { classification: 'unknown', reasons, ambiguityFlags };
+}
+
+function extractReceiptIdentifier(text: string): string | null {
+  const match =
+    /\b(?:invoice|receipt|transaction|order|reference)\s*(?:number|no\.?|id|#)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-_]{3,28})\b/i.exec(
+      text
+    );
+  return match ? match[1] : null;
+}
+
+/**
+ * Extracts a normalized EvidenceItem from a parsed email message.
+ */
+export function extractEvidenceFromEmail(
+  email: ParsedRawEmail,
+  sourceMeta: {
+    sourceFileId: string;
+    sourceFilename: string;
+    sourceType: 'eml' | 'mbox' | 'json-export';
+  }
+): EvidenceItem {
+  const plainFromHtml = email.htmlBody ? htmlToSafeText(email.htmlBody) : '';
+  const bodyText = email.textBody.trim()
+    ? `${email.textBody.trim()}\n${plainFromHtml}`
+    : plainFromHtml;
+
