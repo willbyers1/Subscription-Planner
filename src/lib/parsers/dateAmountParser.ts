@@ -363,3 +363,138 @@ function parseSingleCurrencyToken(token: string): { amount: number; currency: st
 
   return null;
 }
+
+/**
+ * Extracts primary billing amount, currency, and any explicit old->new price increase pair from text.
+ */
+export function extractAmountsAndCurrency(text: string): ParsedAmountCurrency {
+  if (!text) {
+    return {
+      amount: null,
+      currency: null,
+      previousAmountMentioned: null,
+      newAmountMentioned: null,
+    };
+  }
+
+  const currencyTokenPattern =
+    '(?:(?:US\\$|CA\\$|C\\$|AU\\$|A\\$|R\\$|CHF|USD|EUR|GBP|CAD|AUD|JPY|INR|PLN|SEK|NOK|DKK|[$€£¥₹])\\s*\\d{1,3}(?:[.,]\\d{3})*(?:[.,]\\d{1,2})?|\\d{1,3}(?:[.,]\\d{3})*(?:[.,]\\d{1,2})?\\s*(?:USD|EUR|GBP|CAD|AUD|JPY|CHF|INR|PLN|SEK|NOK|DKK|[$€£¥₹]|zł))';
+
+  // 1. Check for explicit price increase pattern: "from $9.99 to $12.99" or "increasing from €14,99/mo to €17,99/mo"
+  const priceChangeRegex = new RegExp(
+    `\\b(?:from|was)\\s+(${currencyTokenPattern})(?:\\s*\\/\\s*[a-z]+|\\s+per\\s+[a-z]+)?\\s+(?:to|is now|will be)\\s+(${currencyTokenPattern})`,
+    'i'
+  );
+  let previousAmountMentioned: number | null = null;
+  let newAmountMentioned: number | null = null;
+  let priceChangeCurrency: string | null = null;
+
+  const changeMatch = priceChangeRegex.exec(text);
+  if (changeMatch) {
+    const oldParsed = parseSingleCurrencyToken(changeMatch[1]);
+    const newParsed = parseSingleCurrencyToken(changeMatch[2]);
+    if (oldParsed && newParsed && oldParsed.currency === newParsed.currency && oldParsed.amount > 0) {
+      previousAmountMentioned = oldParsed.amount;
+      newAmountMentioned = newParsed.amount;
+      priceChangeCurrency = newParsed.currency;
+    }
+  }
+
+  // 2. Find all currency amounts with context scoring
+  const allMatchesRegex = new RegExp(currencyTokenPattern, 'gi');
+  const candidates: Array<{ amount: number; currency: string; score: number }> = [];
+
+  let m: RegExpExecArray | null;
+  while ((m = allMatchesRegex.exec(text)) !== null) {
+    const parsed = parseSingleCurrencyToken(m[0]);
+    if (!parsed) continue;
+
+    const start = Math.max(0, m.index - 55);
+    const end = Math.min(text.length, m.index + m[0].length + 45);
+    const context = text.slice(start, end).toLowerCase();
+
+    let score = 10;
+    if (/\b(total|amount paid|amount charged|amount due|charged|grand total|plan price|subscription price|new price|renews at)\b/.test(context)) {
+      score += 35;
+    }
+    if (/(\/mo|\/month|\/yr|\/year|per month|per year|monthly|annually|yearly)/.test(context)) {
+      score += 25;
+    }
+    if (/\b(tax|vat|gst|sales tax|discount|saved|promo|shipping)\b/.test(context) && !/\btotal\b/.test(context)) {
+      score -= 20;
+    }
+    if (parsed.amount === 0) {
+      score -= 15;
+    }
+
+    candidates.push({ amount: parsed.amount, currency: parsed.currency, score });
+  }
+
+  if (newAmountMentioned !== null && priceChangeCurrency) {
+    return {
+      amount: newAmountMentioned,
+      currency: priceChangeCurrency,
+      previousAmountMentioned,
+      newAmountMentioned,
+    };
+  }
+
+  if (candidates.length === 0) {
+    return {
+      amount: null,
+      currency: null,
+      previousAmountMentioned: null,
+      newAmountMentioned: null,
+    };
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  return {
+    amount: candidates[0].amount,
+    currency: candidates[0].currency,
+    previousAmountMentioned,
+    newAmountMentioned,
+  };
+}
+
+/**
+ * Extracts explicit billing interval from text when supported.
+ */
+export function extractBillingInterval(text: string): {
+  interval: BillingInterval;
+  evidenceText: string | null;
+} {
+  if (!text) return { interval: 'unknown', evidenceText: null };
+
+  const patterns: Array<{ interval: BillingInterval; regex: RegExp }> = [
+    {
+      interval: 'weekly',
+      regex: /\b(billed weekly|weekly subscription|per week|\/week|\/wk|every week|renews weekly)\b/i,
+    },
+    {
+      interval: 'monthly',
+      regex: /\b(billed monthly|monthly subscription|monthly plan|monthly membership|per month|\/month|\/mo\b|every month|renews monthly|1 month)\b/i,
+    },
+    {
+      interval: 'quarterly',
+      regex: /\b(billed quarterly|quarterly subscription|quarterly plan|every 3 months|per quarter|\/quarter|3-month plan)\b/i,
+    },
+    {
+      interval: 'semiannual',
+      regex: /\b(every 6 months|semi-annual|semiannual|6-month plan|billed every six months)\b/i,
+    },
+    {
+      interval: 'annual',
+      regex: /\b(billed annually|billed yearly|annual subscription|annual plan|yearly plan|annual membership|per year|\/year|\/yr\b|every year|renews annually|12-month plan)\b/i,
+    },
+  ];
+
+  for (const item of patterns) {
+    const match = item.regex.exec(text);
+    if (match) {
+      return { interval: item.interval, evidenceText: match[0] };
+    }
+  }
+
+  return { interval: 'unknown', evidenceText: null };
+}
