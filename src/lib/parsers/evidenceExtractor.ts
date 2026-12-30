@@ -466,3 +466,47 @@ export function extractEvidenceFromPdfPages(
   const fingerprint = `fp_${computeStableHash(fingerprintSeed)}`;
   const evidenceId = `ev_${fingerprint.slice(3)}`;
 
+  const links = extractSafeLinks('', fullText, {
+    sourceEvidenceId: evidenceId,
+    sourceFilename: sourceMeta.sourceFilename,
+    sourceDocumentLabel: docLabel,
+    sourcePage: primaryPage,
+    senderDomain: merchantInfo.senderDomain,
+    normalizedMerchant: merchantInfo.normalizedMerchant,
+  });
+
+  return [
+    {
+      id: evidenceId,
+      sourceFileId: sourceMeta.sourceFileId,
+      sourceFilename: sourceMeta.sourceFilename,
+      sourceType: 'pdf',
+      fingerprint,
+      documentLabel: docLabel,
+      rawMerchant: merchantInfo.rawMerchant,
+      normalizedMerchant: merchantInfo.normalizedMerchant,
+      merchantDomain: merchantInfo.merchantDomain,
+      senderAddress: '',
+      senderDomain: '',
+      dateIso: dateParsed.dateIso,
+      dateRaw: dateParsed.dateRaw,
+      dateAmbiguous: dateParsed.ambiguous,
+      amount: amountInfo.amount,
+      currency: amountInfo.currency,
+      previousAmountMentioned: amountInfo.previousAmountMentioned,
+      newAmountMentioned: amountInfo.newAmountMentioned,
+      detectedInterval: intervalInfo.interval,
+      intervalEvidenceText: intervalInfo.evidenceText,
+      classification: classInfo.classification,
+      classificationReasons: classInfo.reasons,
+      explicitRenewalDateIso: renewalInfo.dateIso,
+      explicitRenewalRaw: renewalInfo.raw,
+      trialEndDateIso: trialEndIso,
+      receiptId,
+      ambiguityFlags: classInfo.ambiguityFlags,
+      excerpt: buildRelevantExcerpt(fullText),
+      pdfPage: primaryPage,
+      links,
+    },
+  ];
+}
