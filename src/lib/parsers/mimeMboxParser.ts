@@ -214,3 +214,105 @@ export function parseJsonEmailExport(rawText: string): EmailParseBatchOutput {
     };
   }
 
+  const rawItems: unknown[] = Array.isArray(parsedJson)
+    ? parsedJson
+    : parsedJson &&
+        typeof parsedJson === 'object' &&
+        Array.isArray((parsedJson as Record<string, unknown>).messages)
+      ? ((parsedJson as Record<string, unknown>).messages as unknown[])
+      : parsedJson &&
+          typeof parsedJson === 'object' &&
+          Array.isArray((parsedJson as Record<string, unknown>).emails)
+        ? ((parsedJson as Record<string, unknown>).emails as unknown[])
+        : [];
+
+  if (rawItems.length === 0) {
+    return {
+      emails: [],
+      warnings: [],
+      errorMessage:
+        'Unrecognized JSON format. Only JSON email exports containing an array of messages (or { messages: [...] }) with subject, from/sender, date, and text/html/body fields are supported.',
+    };
+  }
+
+  const emails: ParsedRawEmail[] = [];
+  const warnings: string[] = [];
+
+  for (let i = 0; i < rawItems.length; i++) {
+    const item = rawItems[i];
+    if (!item || typeof item !== 'object') {
+      warnings.push(`Skipped non-object entry #${i + 1} in JSON export.`);
+      continue;
+    }
+    const rec = item as Record<string, unknown>;
+    const subject = typeof rec.subject === 'string' ? rec.subject.trim() : '';
+    const fromRaw =
+      typeof rec.from === 'string'
+        ? rec.from.trim()
+        : typeof rec.sender === 'string'
+          ? rec.sender.trim()
+          : '';
+    const dateHeader =
+      typeof rec.date === 'string'
+        ? rec.date.trim()
+        : typeof rec.receivedAt === 'string'
+          ? rec.receivedAt.trim()
+          : null;
+    const textBody =
+      typeof rec.text === 'string'
+        ? rec.text
+        : typeof rec.body === 'string'
+          ? rec.body
+          : typeof rec.textBody === 'string'
+            ? rec.textBody
+            : '';
+    const htmlBody =
+      typeof rec.html === 'string'
+        ? rec.html
+        : typeof rec.htmlBody === 'string'
+          ? rec.htmlBody
+          : '';
+    const messageId =
+      typeof rec.messageId === 'string'
+        ? rec.messageId
+        : typeof rec.id === 'string'
+          ? rec.id
+          : null;
+
+    if (!subject && !fromRaw && !textBody && !htmlBody) {
+      warnings.push(`Skipped entry #${i + 1} in JSON export: missing email fields.`);
+      continue;
+    }
+
+    // Parse "Name <addr@domain.com>" if combined
+    let fromName = '';
+    let fromAddress = fromRaw;
+    const angleMatch = /^"?([^"<]*)"?\s*<([^>]+)>$/.exec(fromRaw);
+    if (angleMatch) {
+      fromName = angleMatch[1].trim();
+      fromAddress = angleMatch[2].trim();
+    }
+
+    emails.push({
+      messageId,
+      subject: subject || '(No Subject)',
+      fromName,
+      fromAddress,
+      dateHeader,
+      textBody,
+      htmlBody,
+      listUnsubscribeHeader: null,
+    });
+  }
+
+  if (emails.length === 0) {
+    return {
+      emails: [],
+      warnings,
+      errorMessage:
+        'No valid email objects with recognizable (subject, from, body/text) fields were found in the JSON file.',
+    };
+  }
+
+  return { emails, warnings };
+}
