@@ -124,3 +124,161 @@ function classifyLinkContext(url: string, contextText: string): LinkCategory {
     return 'marketing_unsubscribe';
   }
 
+  const hasExplicitCancel =
+    /\b(cancel (your |my )?(subscription|membership|plan|trial|auto[- ]?renewal)|cancel anytime|cancellation|end membership|terminate subscription|cancel plan|cancel membership)\b/i.test(
+      combined
+    ) || /\/cancel(-subscription|-membership|-plan)?\b/i.test(url);
+
+  if (hasExplicitCancel) {
+    return 'cancellation';
+  }
+
+  if (
+    /\b(manage (your |my )?(subscription|membership|plan|account)|change plan|subscription settings|membership settings)\b/i.test(
+      combined
+    ) ||
+    /\/(subscription|membership|plan|account\/billing|settings\/billing)\b/i.test(url)
+  ) {
+    return 'manage_plan';
+  }
+
+  if (
+    /\b(billing|payment method|update card|view invoice|download receipt|billing portal|customer portal)\b/i.test(
+      combined
+    ) ||
+    /\/(billing|invoices|receipts|payment)\b/i.test(url)
+  ) {
+    return 'billing';
+  }
+
+  return 'general';
+}
+
+function inspectUrlSafety(
+  parsedUrl: URL,
+  expectedSenderDomain: string,
+  expectedMerchantName: string
+): string[] {
+  const flags: string[] = [];
+  const host = parsedUrl.hostname.toLowerCase();
+  const regDomain = getRegistrableDomain(host);
+
+  if (parsedUrl.protocol !== 'https:') {
+    flags.push('Non-HTTPS link (unencrypted connection)');
+  }
+
+  // IP address host check
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(host) || host.startsWith('[')) {
+    flags.push('Direct IP address host instead of domain name');
+  }
+
+  // Punycode check
+  if (host.includes('xn--')) {
+    flags.push('Internationalized punycode domain (verify spelling carefully)');
+  }
+
+  // Tracking / redirect check
+  const isTrackingDomain =
+    TRACKING_DOMAINS.has(regDomain) ||
+    TRACKING_SUBDOMAIN_PREFIXES.some((prefix) => host.startsWith(prefix)) ||
+    /[?&](utm_|redirect=|url=|target=|dest=)/i.test(parsedUrl.search);
+
+  if (isTrackingDomain) {
+    flags.push('Contains tracking parameters or redirector host');
+  }
+
+  // Domain mismatch check
+  const cleanSenderReg = expectedSenderDomain ? getRegistrableDomain(expectedSenderDomain) : '';
+  const merchantSlug = expectedMerchantName.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  // Known legitimate billing processors (Stripe, Paddle, Chargebee, PayPal, Apple, Google)
+  const knownBillingProcessors = new Set([
+    'stripe.com',
+    'billing.stripe.com',
+    'paddle.com',
+    'chargebee.com',
+    'paypal.com',
+    'apple.com',
+    'google.com',
+    'recurly.com',
+    'fastspring.com',
+  ]);
+
+  if (
+    cleanSenderReg &&
+    regDomain !== cleanSenderReg &&
+    !knownBillingProcessors.has(regDomain) &&
+    (!merchantSlug || merchantSlug.length < 3 || !regDomain.replace(/[^a-z0-9]/g, '').includes(merchantSlug))
+  ) {
+    flags.push(`Domain (${regDomain}) differs from sender domain (${cleanSenderReg})`);
+  }
+
+  return flags;
+}
+
+export interface RawLinkCandidate {
+  url: string;
+  context: string;
+}
+
+/**
+ * Safely extracts and inspects links from HTML and plain text.
+ * Rejects javascript:, data:, file:, mailto:, and malformed URLs.
+ */
+export function extractSafeLinks(
+  rawHtml: string,
+  plainText: string,
+  meta: {
+    sourceEvidenceId: string;
+    sourceFilename: string;
+    sourceDocumentLabel: string;
+    sourcePage: number | null;
+    senderDomain: string;
+    normalizedMerchant: string;
+  }
+): ExtractedLink[] {
+  const candidates: RawLinkCandidate[] = [];
+
+  // 1. Extract from HTML <a> tags with surrounding context
+  if (rawHtml) {
+    const anchorRegex = /<a\s+[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = anchorRegex.exec(rawHtml)) !== null) {
+      const rawHref = decodeSafeEntities(match[1].trim());
+      const anchorText = htmlToSafeText(match[2]).slice(0, 140);
+      // Also grab a small snippet around the anchor in HTML
+      const start = Math.max(0, match.index - 80);
+      const end = Math.min(rawHtml.length, match.index + match[0].length + 80);
+      const surrounding = htmlToSafeText(rawHtml.slice(start, end)).slice(0, 200);
+      const context = anchorText ? `${anchorText} — "${surrounding}"` : surrounding;
+      candidates.push({ url: rawHref, context });
+    }
+  }
+
+  // 2. Extract from plain text
+  if (plainText) {
+    const urlRegex = /\bhttps?:\/\/[^\s<>"')\]}]+/gi;
+    let match: RegExpExecArray | null;
+    while ((match = urlRegex.exec(plainText)) !== null) {
+      const rawUrl = match[0].replace(/[.,;:!?]+$/, '');
+      const start = Math.max(0, match.index - 90);
+      const end = Math.min(plainText.length, match.index + rawUrl.length + 90);
+      const context = plainText
+        .slice(start, end)
+        .replace(/\s+/g, ' ')
+        .trim();
+      candidates.push({ url: rawUrl, context });
+    }
+  }
+
+  const seenUrls = new Set<string>();
+  const results: ExtractedLink[] = [];
+
+  for (const candidate of candidates) {
+    let parsed: URL;
+    try {
+      parsed = new URL(candidate.url);
+    } catch {
+      continue;
+    }
+
