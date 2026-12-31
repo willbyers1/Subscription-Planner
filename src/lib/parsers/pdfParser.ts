@@ -156,3 +156,20 @@ export function extractFallbackPdfTextStreams(buffer: ArrayBuffer): PdfExtractio
     }
   }
 
+  const combined = textBlocks.join('\n').replace(/\s+/g, ' ').trim();
+  if (combined.length < 15) {
+    return {
+      pages: [],
+      isScannedOrNoText: true,
+      warnings: [
+        'This PDF contains no extractable text (it appears to be a scanned image or encrypted stream). Local-only mode does not perform cloud OCR.',
+      ],
+    };
+  }
+
+  return {
+    pages: [{ pageNumber: 1, text: combined }],
+    isScannedOrNoText: false,
+    warnings: [],
+  };
+}
