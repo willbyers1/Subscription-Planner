@@ -303,3 +303,136 @@ export const SubscriptionDetailModal: React.FC<SubscriptionDetailModalProps> = (
                   </div>
                 </div>
 
+                <div className="p-4 bg-[#141B2D] border border-[#1E263B] rounded-xl">
+                  <div className="text-xs text-[#8E9BAE]">
+                    Cost Projections · <span className="font-medium text-slate-300">Estimated calculation</span>
+                  </div>
+                  <div className="text-sm font-mono tabular-nums text-white mt-1 font-semibold">
+                    Monthly est:{' '}
+                    {subscription.estimatedMonthlyCost !== null && subscription.currency
+                      ? `${subscription.currency} ${subscription.estimatedMonthlyCost.toFixed(2)}/mo`
+                      : 'Unavailable'}
+                  </div>
+                  <div className="text-sm font-mono tabular-nums text-slate-300 mt-0.5">
+                    Annual est:{' '}
+                    {subscription.estimatedAnnualCost !== null && subscription.currency
+                      ? `${subscription.currency} ${subscription.estimatedAnnualCost.toFixed(2)}/yr`
+                      : 'Unavailable'}
+                  </div>
+                  {subscription.costEstimateNotes.map((note, idx) => (
+                    <p key={idx} className="text-xs text-[#7C8BA1] mt-1">
+                      {note}
+                    </p>
+                  ))}
+                </div>
+              </div>
+
+              {/* Detection Explanation Signals */}
+              <div className="p-5 bg-[#141B2D] border border-[#1E263B] rounded-xl">
+                <h3 className="text-sm font-semibold text-white mb-3">
+                  Why This Candidate Was Detected (Explainable Signals)
+                </h3>
+                <ul className="space-y-2 text-sm text-slate-300">
+                  {subscription.confidenceSignals.map((sig, i) => (
+                    <li key={i} className="flex items-start gap-2">
+                      <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <span>{sig}</span>
+                    </li>
+                  ))}
+                  <li className="flex items-start gap-2">
+                    <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <span>Interval basis: {subscription.intervalExplanation}</span>
+                  </li>
+                </ul>
+                <div className="mt-4 pt-3 border-t border-[#1E263B] text-xs text-[#7C8BA1]">
+                  Evidence breakdown: {subscription.successfulChargeCount} paid charge(s) ·{' '}
+                  {subscription.renewalNoticeCount} renewal/price notice(s) ·{' '}
+                  {subscription.trialCount} trial notice(s) ·{' '}
+                  {subscription.refundCount} refund(s) (excluded) ·{' '}
+                  {subscription.failedPaymentCount} failed payment(s) (excluded)
+                </div>
+              </div>
+
+              {/* Price History & Changes */}
+              {subscription.priceChanges.length > 0 && (
+                <div className="pt-2">
+                  <h3 className="text-sm font-semibold text-white mb-3">
+                    Detected Price Changes ({subscription.priceChanges.length})
+                  </h3>
+                  <div className="overflow-x-auto border border-[#1E263B] rounded-xl bg-[#141B2D]">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-[#1E263B] bg-[#161D2E] text-[#8E9BAE]">
+                          <th className="py-2.5 px-3 font-medium">Basis</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Old Amount</th>
+                          <th className="py-2.5 px-3 font-medium text-right">New Amount</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Change</th>
+                          <th className="py-2.5 px-3 font-medium">Dates & Source</th>
+                          <th className="py-2.5 px-3 font-medium">Review Flags</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#1E263B]">
+                        {subscription.priceChanges.map((pc) => (
+                          <tr key={pc.id}>
+                            <td className="py-2.5 px-3 text-slate-300">
+                              {pc.basis === 'explicit_price_notice'
+                                ? 'Explicit price notice'
+                                : 'Dated charge comparison'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-400">
+                              {pc.currency} {pc.oldAmount.toFixed(2)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-white">
+                              {pc.currency} {pc.newAmount.toFixed(2)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-amber-400 font-medium">
+                              {pc.absoluteChange > 0 ? '+' : ''}
+                              {pc.absoluteChange.toFixed(2)} ({pc.percentageChange > 0 ? '+' : ''}
+                              {pc.percentageChange.toFixed(1)}%)
+                            </td>
+                            <td className="py-2.5 px-3 text-[#8E9BAE]">
+                              <span className="font-mono tabular-nums text-slate-200">
+                                {pc.oldDateIso || 'N/A'} → {pc.newDateIso || 'N/A'}
+                              </span>
+                              <div className="text-[#64748B] truncate max-w-xs">
+                                {pc.newSourceLabel}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-[#8E9BAE]">
+                              {pc.ambiguityFlags.length > 0
+                                ? pc.ambiguityFlags.join('; ')
+                                : 'No tax/promo ambiguity detected'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'evidence' && (
+            <div className="space-y-4">
+              <p className="text-xs text-[#8E9BAE]">
+                All excerpts are sanitized plain text extracted locally on your device. Raw HTML and scripts are never rendered.
+              </p>
+              <div className="divide-y divide-[#1E263B] border border-[#1E263B] rounded-xl bg-[#141B2D]">
+                {evidenceItems.map((ev) => (
+                  <div key={ev.id} className="p-4 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-semibold text-sm text-white flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-amber-400 shrink-0" />
+                        <span>{ev.documentLabel}</span>
+                      </div>
+                      <div className="text-xs font-mono tabular-nums text-slate-300">
+                        {ev.dateIso || 'No date'}{' '}
+                        {ev.dateAmbiguous && (
+                          <span className="text-amber-400 font-sans">
+                            (Ambiguous format)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
