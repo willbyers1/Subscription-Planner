@@ -282,3 +282,75 @@ export function extractSafeLinks(
       continue;
     }
 
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      continue;
+    }
+
+    const normalizedUrl = parsed.toString();
+    if (seenUrls.has(normalizedUrl)) {
+      continue;
+    }
+
+    const category = classifyLinkContext(normalizedUrl, candidate.context);
+    // Keep cancellation, manage_plan, billing, marketing_unsubscribe, or links when total count is small
+    if (category === 'general' && results.length >= 6) {
+      continue;
+    }
+
+    seenUrls.add(normalizedUrl);
+    const suspiciousFlags = inspectUrlSafety(
+      parsed,
+      meta.senderDomain,
+      meta.normalizedMerchant
+    );
+
+    results.push({
+      id: `lnk_${computeStableHash(`${meta.sourceEvidenceId}_${normalizedUrl}`)}`,
+      url: normalizedUrl,
+      displayHost: parsed.hostname.toLowerCase(),
+      protocol: parsed.protocol.replace(':', ''),
+      anchorOrContext: candidate.context.slice(0, 220) || parsed.hostname,
+      category,
+      sourceEvidenceId: meta.sourceEvidenceId,
+      sourceFilename: meta.sourceFilename,
+      sourceDocumentLabel: meta.sourceDocumentLabel,
+      sourcePage: meta.sourcePage,
+      suspiciousFlags,
+    });
+  }
+
+  // Sort so cancellation and manage_plan come first
+  const priority: Record<LinkCategory, number> = {
+    cancellation: 1,
+    manage_plan: 2,
+    billing: 3,
+    marketing_unsubscribe: 4,
+    general: 5,
+  };
+  return results.sort((a, b) => priority[a.category] - priority[b.category]);
+}
+
+/**
+ * Extracts a concise, safe plain-text excerpt around key billing/subscription sentences.
+ */
+export function buildRelevantExcerpt(plainText: string, maxLength = 340): string {
+  if (!plainText) return '';
+  const cleaned = plainText.replace(/\s+/g, ' ').trim();
+  if (cleaned.length <= maxLength) return cleaned;
+
+  const priorityMatchers = [
+    /\b(subscription|recurring|renewal|next billing|auto-renew|price increase|trial ends|charged|invoice|receipt)\b/i,
+    /([$€£¥]|USD|EUR|GBP|CAD|AUD)\s*\d+/i,
+  ];
+
+  for (const regex of priorityMatchers) {
+    const match = regex.exec(cleaned);
+    if (match && match.index !== undefined) {
+      const start = Math.max(0, match.index - 80);
+      const slice = cleaned.slice(start, start + maxLength).trim();
+      return (start > 0 ? '…' : '') + slice + (start + maxLength < cleaned.length ? '…' : '');
+    }
+  }
+
+  return cleaned.slice(0, maxLength).trim() + '…';
+}
