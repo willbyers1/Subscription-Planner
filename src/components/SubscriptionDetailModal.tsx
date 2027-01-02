@@ -569,3 +569,161 @@ export const SubscriptionDetailModal: React.FC<SubscriptionDetailModalProps> = (
                   />
                 </div>
 
+                <div>
+                  <label htmlFor="edit-status" className="block text-xs font-medium text-slate-300 mb-1">
+                    Subscription Status
+                  </label>
+                  <select
+                    id="edit-status"
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value as SubscriptionStatus)}
+                    className="w-full px-3 py-2 text-sm bg-[#0B0F17] border border-[#1E263B] text-white rounded-lg focus:outline-2 focus:outline-amber-500"
+                  >
+                    <option value="confirmed">Confirmed Recurring Subscription</option>
+                    <option value="review_needed">Needs Review (Candidate)</option>
+                    <option value="trial">Active Free Trial</option>
+                    <option value="cancelled_or_ended">Cancelled or Ended</option>
+                    <option value="rejected">Rejected (Not a Subscription)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="edit-amount" className="block text-xs font-medium text-slate-300 mb-1">
+                    Billing Amount
+                  </label>
+                  <input
+                    id="edit-amount"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={amountStr}
+                    onChange={(e) => setAmountStr(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono bg-[#0B0F17] border border-[#1E263B] text-white rounded-lg focus:outline-2 focus:outline-amber-500"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="edit-currency" className="block text-xs font-medium text-slate-300 mb-1">
+                    Currency (ISO Code)
+                  </label>
+                  <input
+                    id="edit-currency"
+                    type="text"
+                    maxLength={5}
+                    value={currency}
+                    onChange={(e) => setCurrency(e.target.value.toUpperCase())}
+                    className="w-full px-3 py-2 text-sm font-mono uppercase bg-[#0B0F17] border border-[#1E263B] text-white rounded-lg focus:outline-2 focus:outline-amber-500"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="edit-interval" className="block text-xs font-medium text-slate-300 mb-1">
+                    Billing Interval
+                  </label>
+                  <select
+                    id="edit-interval"
+                    value={billingInterval}
+                    onChange={(e) => setBillingInterval(e.target.value as BillingInterval)}
+                    className="w-full px-3 py-2 text-sm bg-[#0B0F17] border border-[#1E263B] text-white rounded-lg focus:outline-2 focus:outline-amber-500"
+                  >
+                    <option value="weekly">Weekly</option>
+                    <option value="monthly">Monthly</option>
+                    <option value="quarterly">Quarterly (Every 3 Months)</option>
+                    <option value="semiannual">Semiannual (Every 6 Months)</option>
+                    <option value="annual">Annual (Yearly)</option>
+                    <option value="unknown">Unknown</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="edit-renewal" className="block text-xs font-medium text-slate-300 mb-1">
+                    Next Renewal Date (YYYY-MM-DD)
+                  </label>
+                  <input
+                    id="edit-renewal"
+                    type="date"
+                    value={nextRenewalDateIso}
+                    onChange={(e) => setNextRenewalDateIso(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono bg-[#0B0F17] border border-[#1E263B] text-white rounded-lg focus:outline-2 focus:outline-amber-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="edit-notes" className="block text-xs font-medium text-slate-300 mb-1">
+                  Personal Audit Notes (stored locally)
+                </label>
+                <textarea
+                  id="edit-notes"
+                  rows={2}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Optional note (e.g. shared family plan, cancel before November)..."
+                  className="w-full px-3 py-2 text-sm bg-[#0B0F17] border border-[#1E263B] text-white rounded-lg focus:outline-2 focus:outline-amber-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('overview')}
+                  className="px-4 py-2 text-xs font-medium text-slate-300 bg-[#1E273E] rounded-lg hover:bg-[#283452]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#0B0F17] bg-white rounded-lg hover:bg-slate-200 transition-colors"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>{saving ? 'Saving…' : 'Save Manual Edits'}</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          {activeTab === 'merge_split' && (
+            <div className="space-y-6">
+              {/* Merge Section */}
+              <div className="space-y-3 pb-6 border-b border-[#1E263B]">
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <GitMerge className="w-4 h-4 text-amber-400" />
+                  <span>Merge This Group Into Another Subscription</span>
+                </h3>
+                <p className="text-xs text-[#8E9BAE]">
+                  If the same service used two different sender names or billing descriptors, you can merge all {evidenceItems.length} evidence item(s) from <strong>{subscription.displayMerchant}</strong> into another candidate.
+                </p>
+                {otherSubscriptions.length === 0 ? (
+                  <p className="text-xs text-[#7C8BA1]">No other subscription groups available to merge into.</p>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <select
+                      aria-label="Select target subscription to merge into"
+                      value={targetMergeGroup}
+                      onChange={(e) => setTargetMergeGroup(e.target.value)}
+                      className="px-3 py-2 text-xs bg-[#0B0F17] border border-[#1E263B] text-white rounded-lg"
+                    >
+                      <option value="">Select target subscription…</option>
+                      {otherSubscriptions.map((other) => (
+                        <option key={other.id} value={other.groupKey}>
+                          {other.displayMerchant} ({other.currency || 'No currency'} · {other.evidenceIds.length} item(s))
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!targetMergeGroup}
+                      onClick={async () => {
+                        if (!targetMergeGroup) return;
+                        await onMergeInto(subscription, targetMergeGroup);
+                        onClose();
+                      }}
+                      className="px-4 py-2 text-xs font-semibold text-[#0B0F17] bg-white rounded-lg hover:bg-slate-200 disabled:opacity-40"
+                    >
+                      Merge Evidence Items
+                    </button>
+                  </div>
+                )}
+              </div>
+
