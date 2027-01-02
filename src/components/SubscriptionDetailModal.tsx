@@ -727,3 +727,113 @@ export const SubscriptionDetailModal: React.FC<SubscriptionDetailModalProps> = (
                 )}
               </div>
 
+              {/* Split Section */}
+              <div className="space-y-3">
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <GitFork className="w-4 h-4 text-amber-400" />
+                  <span>Split Individual Evidence Items Into a Separate Group</span>
+                </h3>
+                <p className="text-xs text-[#8E9BAE]">
+                  If two distinct plans or services were grouped together, enter a group label below and split any individual document into its own candidate.
+                </p>
+                <div className="max-w-sm">
+                  <label htmlFor="split-group-label" className="block text-xs font-medium text-slate-300 mb-1">
+                    New Split Group Suffix / Plan Name (optional)
+                  </label>
+                  <input
+                    id="split-group-label"
+                    type="text"
+                    value={splitCustomName}
+                    onChange={(e) => setSplitCustomName(e.target.value)}
+                    placeholder="e.g. separate-plan-tier"
+                    className="w-full px-3 py-1.5 text-xs bg-[#0B0F17] border border-[#1E263B] text-white rounded-lg"
+                  />
+                </div>
+                <div className="divide-y divide-[#1E263B] border border-[#1E263B] rounded-xl bg-[#141B2D]">
+                  {evidenceItems.map((ev) => (
+                    <div key={ev.id} className="p-3 flex items-center justify-between gap-4 text-xs">
+                      <div>
+                        <div className="font-medium text-white">{ev.documentLabel}</div>
+                        <div className="text-[#8E9BAE] font-mono tabular-nums">
+                          {ev.dateIso || 'No date'} · {ev.currency || ''} {ev.amount !== null ? ev.amount.toFixed(2) : 'N/A'} · {ev.sourceFilename}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={evidenceItems.length <= 1}
+                        onClick={async () => {
+                          const slug =
+                            splitCustomName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-') ||
+                            `split-${ev.id.slice(0, 8)}`;
+                          await onSplitEvidence(
+                            ev.id,
+                            `${slug}__${(ev.currency || 'USD').toUpperCase()}`
+                          );
+                        }}
+                        className="px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#1E273E] rounded-lg hover:bg-[#283452] disabled:opacity-40 whitespace-nowrap shrink-0"
+                      >
+                        Split Out Item
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Modal Footer with Quick Review Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4 bg-[#141B2D] border-t border-[#1E263B]">
+          <div className="flex items-center gap-2">
+            {subscription.status !== 'confirmed' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await onSaveEdits(subscription.id, {
+                    ...subscription.userEdits,
+                    status: 'confirmed',
+                    editedFields: Array.from(
+                      new Set([...(subscription.userEdits?.editedFields || []), 'status'])
+                    ),
+                    updatedAt: new Date().toISOString(),
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-300 bg-emerald-950/50 border border-emerald-800 rounded-lg hover:bg-emerald-900/60"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Confirm Subscription</span>
+              </button>
+            )}
+            {subscription.status !== 'rejected' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await onSaveEdits(subscription.id, {
+                    ...subscription.userEdits,
+                    status: 'rejected',
+                    editedFields: Array.from(
+                      new Set([...(subscription.userEdits?.editedFields || []), 'status'])
+                    ),
+                    updatedAt: new Date().toISOString(),
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-300 bg-rose-950/50 border border-rose-800 rounded-lg hover:bg-rose-900/60"
+              >
+                <XCircle className="w-3.5 h-3.5 text-rose-400" />
+                <span>Reject Candidate</span>
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-xs font-medium text-slate-300 bg-[#1E273E] border border-[#2B3754] rounded-lg hover:bg-[#283452] transition-colors"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
