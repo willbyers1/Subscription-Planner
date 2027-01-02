@@ -173,3 +173,163 @@ export default function App() {
   // Reference "today" ISO date for renewal window calculations
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
+  const upcomingRenewals = useMemo(() => {
+    return subscriptions
+      .filter(
+        (s) =>
+          (s.status === 'confirmed' || s.status === 'review_needed' || s.status === 'trial') &&
+          s.nextRenewalDateIso !== null
+      )
+      .map((s) => ({
+        sub: s,
+        daysUntil: daysBetweenIsoDates(todayIso, s.nextRenewalDateIso!),
+      }))
+      .filter((item) => item.daysUntil >= -7 && item.daysUntil <= 90)
+      .sort((a, b) => a.daysUntil - b.daysUntil);
+  }, [subscriptions, todayIso]);
+
+  // Total active monthly spend calculation
+  const totalMonthlySpend = useMemo(() => {
+    let sum = 0;
+    for (const sub of subscriptions) {
+      if (sub.status === 'confirmed' || sub.status === 'review_needed') {
+        if (selectedCurrency !== 'all' && sub.currency !== selectedCurrency) continue;
+        if (sub.estimatedMonthlyCost !== null) {
+          sum += sub.estimatedMonthlyCost;
+        } else if (sub.currentAmount !== null) {
+          sum += sub.currentAmount;
+        }
+      }
+    }
+    return sum;
+  }, [subscriptions, selectedCurrency]);
+
+  const activeSubscriptionCount = useMemo(() => {
+    return subscriptions.filter(
+      (s) => s.status === 'confirmed' || s.status === 'review_needed' || s.status === 'trial'
+    ).length;
+  }, [subscriptions]);
+
+  // Filtered subscription list
+  const filteredSubscriptions = useMemo(() => {
+    return subscriptions.filter((sub) => {
+      if (activeSection === 'review_queue') {
+        if (sub.status !== 'review_needed' && sub.status !== 'trial') return false;
+      } else if (statusFilter !== 'all' && sub.status !== statusFilter) {
+        return false;
+      }
+
+      if (confidenceFilter !== 'all' && sub.confidence !== confidenceFilter) {
+        return false;
+      }
+
+      if (selectedCurrency !== 'all' && sub.currency !== selectedCurrency) {
+        return false;
+      }
+
+      const brandMeta = getBrandMetadata(sub.displayMerchant);
+      if (selectedCategory !== 'All categories' && brandMeta.category !== selectedCategory) {
+        return false;
+      }
+
+      if (priceChangeOnly && sub.priceChanges.length === 0) {
+        return false;
+      }
+
+      if (renewalWindowDays !== 'all') {
+        if (!sub.nextRenewalDateIso) return false;
+        const diff = daysBetweenIsoDates(todayIso, sub.nextRenewalDateIso);
+        if (diff < 0 || diff > renewalWindowDays) return false;
+      }
+
+      if (searchQuery.trim()) {
+        const q = searchQuery.trim().toLowerCase();
+        const matchesName = sub.displayMerchant.toLowerCase().includes(q);
+        const matchesRaw = sub.rawMerchantVariants.some((v) =>
+          v.toLowerCase().includes(q)
+        );
+        if (!matchesName && !matchesRaw) return false;
+      }
+
+      return true;
+    });
+  }, [
+    subscriptions,
+    activeSection,
+    statusFilter,
+    confidenceFilter,
+    selectedCurrency,
+    selectedCategory,
+    priceChangeOnly,
+    renewalWindowDays,
+    searchQuery,
+    todayIso,
+  ]);
+
+  const selectedSubscription = useMemo(
+    () => subscriptions.find((s) => s.id === selectedSubId) || null,
+    [subscriptions, selectedSubId]
+  );
+
+  const selectedSubEvidence = useMemo(() => {
+    if (!selectedSubscription) return [];
+    const idSet = new Set(selectedSubscription.evidenceIds);
+    return evidence.filter((ev) => idSet.has(ev.id));
+  }, [selectedSubscription, evidence]);
+
+  // Batch import handler
+  const runBatchImport = useCallback(
+    async (inputs: ProcessSingleFileInput[]) => {
+      if (inputs.length === 0) return;
+      setIsImporting(true);
+      setImportProgress({ current: 0, total: inputs.length });
+
+      const existingFingerprints = new Set(evidence.map((e) => e.fingerprint));
+      const newSourceRecords: SourceFileRecord[] = [];
+      const newEvidenceItems: EvidenceItem[] = [];
+      const batchResults: ImportBatchFileResult[] = [];
+
+      for (let i = 0; i < inputs.length; i++) {
+        setImportProgress({ current: i + 1, total: inputs.length });
+        const output = await processSingleImportedFile(
+          inputs[i],
+          existingFingerprints
+        );
+        newSourceRecords.push(output.sourceRecord);
+        newEvidenceItems.push(...output.newEvidence);
+        batchResults.push(output.batchResult);
+      }
+
+      const updatedSources = [...newSourceRecords, ...sources];
+      const updatedEvidence = [...evidence, ...newEvidenceItems];
+
+      setSources(updatedSources);
+      setEvidence(updatedEvidence);
+      setLastBatchResults(batchResults);
+
+      try {
+        await saveImportedBatchToDb(newSourceRecords, newEvidenceItems);
+      } catch {
+        setDbError('Could not persist imported batch to IndexedDB; kept in session memory.');
+      } finally {
+        setIsImporting(false);
+      }
+    },
+    [evidence, sources]
+  );
+
+  const handleBrowserFilesSelected = useCallback(
+    async (fileList: FileList | null) => {
+      if (!fileList || fileList.length === 0) return;
+      const inputs: ProcessSingleFileInput[] = Array.from(fileList).map((file) => ({
+        filename: file.name,
+        sizeBytes: file.size,
+        mimeType: file.type,
+        readText: () => file.text(),
+        readArrayBuffer: () => file.arrayBuffer(),
+      }));
+      await runBatchImport(inputs);
+    },
+    [runBatchImport]
+  );
+
