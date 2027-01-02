@@ -436,3 +436,136 @@ export const SubscriptionDetailModal: React.FC<SubscriptionDetailModalProps> = (
                       </div>
                     </div>
 
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#8E9BAE]">
+                      <span>Source file: <strong className="font-medium text-slate-200">{ev.sourceFilename}</strong></span>
+                      {ev.pdfPage !== null && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>PDF Page {ev.pdfPage}</span>
+                        </>
+                      )}
+                      <span aria-hidden="true">·</span>
+                      <span>Classification: <strong className="font-medium text-slate-200">{formatClassificationLabel(ev.classification)}</strong></span>
+                      {ev.amount !== null && ev.currency && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums font-semibold text-white">
+                            {ev.currency} {ev.amount.toFixed(2)}
+                          </span>
+                        </>
+                      )}
+                      {ev.receiptId && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono text-slate-300">Receipt ID: {ev.receiptId}</span>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="text-xs text-[#7C8BA1]">
+                      Reasons: {ev.classificationReasons.join('; ')}
+                      {ev.ambiguityFlags.length > 0 && ` · Notes: ${ev.ambiguityFlags.join(', ')}`}
+                    </div>
+
+                    <div className="p-3 bg-[#0B0F17] border border-[#1E263B] rounded-lg text-xs text-slate-300 font-mono whitespace-pre-wrap">
+                      {ev.excerpt || '(No text excerpt available)'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'links' && (
+            <div className="space-y-4">
+              <div className="p-3.5 bg-[#141B2D] border border-[#1E263B] rounded-xl text-xs text-[#8E9BAE]">
+                <strong className="text-white">Untrusted Link Safety Policy:</strong> Links are extracted from your imported documents and are never opened automatically. Inspect the destination domain carefully before clicking. Marketing unsubscribe links only stop newsletters and do not cancel paid subscriptions.
+              </div>
+
+              {subscription.cancellationLinks.length === 0 ? (
+                <div className="p-6 text-center border border-[#1E263B] rounded-xl text-sm text-[#8E9BAE]">
+                  No cancellation, billing, or unsubscribe links were found in the evidence for this subscription.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#1E263B] border border-[#1E263B] rounded-xl bg-[#141B2D]">
+                  {subscription.cancellationLinks.map((lnk) => (
+                    <div key={lnk.id} className="p-4 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-semibold text-white">
+                          {formatLinkCategoryLabel(lnk.category)}
+                        </div>
+                        <div className="text-xs text-[#7C8BA1]">
+                          Source: {lnk.sourceFilename}
+                          {lnk.sourcePage !== null ? ` (Page ${lnk.sourcePage})` : ''}
+                        </div>
+                      </div>
+
+                      <div className="text-xs font-mono text-slate-200 break-all bg-[#0B0F17] p-2.5 rounded-lg border border-[#1E263B]">
+                        Destination Host: <strong>{lnk.displayHost}</strong> — {lnk.url}
+                      </div>
+
+                      <div className="text-xs text-[#8E9BAE]">
+                        Context: {lnk.anchorOrContext}
+                      </div>
+
+                      {lnk.suspiciousFlags.length > 0 && (
+                        <div className="flex items-start gap-2 text-xs text-amber-300 bg-amber-950/40 border border-amber-800/60 p-2.5 rounded-lg">
+                          <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                          <div>
+                            <span className="font-semibold">Caution — Domain/URL advisories: </span>
+                            {lnk.suspiciousFlags.join(' · ')}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="pt-1">
+                        <a
+                          href={lnk.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#1E273E] border border-[#2B3754] rounded-lg hover:bg-[#283452] transition-colors focus-visible:outline-2 focus-visible:outline-white"
+                        >
+                          <span>Open {lnk.displayHost} in new tab</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'edit' && (
+            <form onSubmit={handleSaveForm} className="space-y-4">
+              <div className="flex items-center justify-between">
+                <p className="text-xs text-[#8E9BAE]">
+                  Manual edits override inferred fields and are explicitly marked as <strong>User edited</strong> across the workspace and exports.
+                </p>
+                {subscription.userEdits && (
+                  <button
+                    type="button"
+                    onClick={() => onResetEdits(subscription.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-300 bg-[#1E273E] rounded-lg hover:bg-[#283452]"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Revert Manual Edits</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="edit-merchant" className="block text-xs font-medium text-slate-300 mb-1">
+                    Merchant Name
+                  </label>
+                  <input
+                    id="edit-merchant"
+                    type="text"
+                    value={merchantName}
+                    onChange={(e) => setMerchantName(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-[#0B0F17] border border-[#1E263B] text-white rounded-lg focus:outline-2 focus:outline-amber-500"
+                    required
+                  />
+                </div>
+
